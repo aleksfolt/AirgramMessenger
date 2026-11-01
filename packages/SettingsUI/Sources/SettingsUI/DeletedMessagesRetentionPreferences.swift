@@ -9,8 +9,8 @@ public enum DeletedMessagesRetentionPreferences {
     private static let keepMediaInChannelsKey = "deletedMessagesRetention_mediaChannels"
     private static let mediaPrefetchSizeLimit: Int64 = 20 * 1024 * 1024
 
-    private static func bool(_ key: String) -> Bool {
-        return UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    private static func bool(_ key: String, defaultValue: Bool = true) -> Bool {
+        return UserDefaults.standard.object(forKey: key) as? Bool ?? defaultValue
     }
 
     private static func set(_ value: Bool, for key: String) {
@@ -38,7 +38,7 @@ public enum DeletedMessagesRetentionPreferences {
 
     public static var keepMediaInPrivateChats: Bool {
         get {
-            return bool(keepMediaInPrivateChatsKey)
+            return bool(keepMediaInPrivateChatsKey, defaultValue: false)
         }
         set {
             set(newValue, for: keepMediaInPrivateChatsKey)
@@ -47,7 +47,7 @@ public enum DeletedMessagesRetentionPreferences {
 
     public static var keepMediaInGroups: Bool {
         get {
-            return bool(keepMediaInGroupsKey)
+            return bool(keepMediaInGroupsKey, defaultValue: false)
         }
         set {
             set(newValue, for: keepMediaInGroupsKey)
@@ -56,7 +56,7 @@ public enum DeletedMessagesRetentionPreferences {
 
     public static var keepMediaInChannels: Bool {
         get {
-            return bool(keepMediaInChannelsKey)
+            return bool(keepMediaInChannelsKey, defaultValue: false)
         }
         set {
             set(newValue, for: keepMediaInChannelsKey)
