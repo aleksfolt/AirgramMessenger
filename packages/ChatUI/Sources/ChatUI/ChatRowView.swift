@@ -282,10 +282,12 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
    
     
     public var header: String? {
-        if let item = item as? ChatRowItem, let message = item.message, let peer = coreMessageMainPeer(message) {
-            if !peer.isChannel, let date = item.fullDate, let name = item.authorText?.attributedString.string {
-                return "\(name), [\(date)]:"
+        if let item = item as? ChatRowItem, let message = item.message {
+            var header = copiedMessageHeader(message, timeDifference: item.context.timeDifference) + ":"
+            if let replyLine = copiedMessageReplyLine(message, threadId: item.chatInteraction.chatLocation.threadId) {
+                header += "\n" + replyLine
             }
+            return header
         }
         return nil
     }
@@ -373,6 +375,10 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
     
     public let bubbleView = ChatMessageBubbleBackdrop()
 
+    private weak var wallpaperMaterialBackground: BackgroundView?
+    private var wallpaperMaterialMode: TableBackgroundMode?
+    private var wallpaperMaterialSample: (rect: NSRect, sample: ChatBubbleWallpaperMaterialRenderer.Sample)?
+
     private var cutBandViews: [NSView] = []
     
     private var statusControl: PremiumStatusControl? = nil
@@ -436,7 +442,7 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
         let oldOrigin = self.frame.origin
         super.setFrameOrigin(newOrigin)
         
-        if oldOrigin != newOrigin, oldOrigin == .zero {
+        if oldOrigin != newOrigin, oldOrigin == .zero || (self.item as? ChatRowItem)?.isWallpaperGlass == true {
             updateBackground(animated: false, item: self.item)
         }
     }
@@ -502,6 +508,67 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
         let transition: ContainedViewLayoutTransition = animated ? .animated(duration: 0.2, curve: .easeOut) : .immediate
 
         bubbleView.update(rect: rect.offsetBy(dx: self.bubbleView.frame.minX, dy: inset), within: size, transition: transition, rotated: rotated)
+        if let item = self.item as? ChatRowItem {
+            updateWallpaperMaterial(item)
+        }
+    }
+
+    private func enclosingWallpaperView() -> BackgroundView? {
+        var current: NSView? = self
+        while let view = current {
+            if let chat = view as? ChatControllerView {
+                return chat.backgroundView
+            }
+            current = view.superview
+        }
+        return nil
+    }
+
+    private func updateWallpaperMaterial(_ item: ChatRowItem) {
+        guard item.isWallpaperGlass, let background = enclosingWallpaperView() else {
+            clearWallpaperMaterial()
+            return
+        }
+        let rect = bubbleView.convert(bubbleView.bounds, to: background)
+        guard rect.width > 0, rect.height > 0 else {
+            return
+        }
+        if wallpaperMaterialBackground !== background || wallpaperMaterialMode != background.backgroundMode {
+            wallpaperMaterialBackground = background
+            wallpaperMaterialMode = background.backgroundMode
+            wallpaperMaterialSample = nil
+        }
+        let sample: ChatBubbleWallpaperMaterialRenderer.Sample
+        if let cached = wallpaperMaterialSample, abs(cached.rect.minX - rect.minX) < 8, abs(cached.rect.minY - rect.minY) < 8, abs(cached.rect.width - rect.width) < 1, abs(cached.rect.height - rect.height) < 1 {
+            sample = cached.sample
+        } else if let fresh = ChatBubbleWallpaperMaterialRenderer.shared.sample(for: background, rect: rect) {
+            wallpaperMaterialSample = (rect, fresh)
+            sample = fresh
+        } else {
+            return
+        }
+        let colors = item.presentation.colors
+        let style: ChatBubbleWallpaperMaterial.Style
+        if item.isIncoming {
+            style = .incoming(tint: colors.tinted ? colors.bubbleBackground_outgoing.first : nil, tintOpacity: 0.24)
+        } else {
+            style = .outgoing(tint: colors.blendedOutgoingColors)
+        }
+        let luminance = (CGFloat(sample.luminance) * 64).rounded() / 64
+        let matrix = ChatBubbleWallpaperMaterial.matrix(style: style, luminance: luminance)
+        let textColor = item.presentation.chat.textColor(item.isIncoming, item.renderType == .bubble)
+        if ChatBubbleWallpaperMaterial.contrastRatio(textColor, ChatBubbleWallpaperMaterial.glassColor(over: sample.average, matrix: matrix)) < 3.0 {
+            bubbleView.setWallpaperGlass(nil)
+            return
+        }
+        bubbleView.setWallpaperGlass(matrix)
+    }
+
+    private func clearWallpaperMaterial() {
+        bubbleView.setWallpaperGlass(nil)
+        wallpaperMaterialBackground = nil
+        wallpaperMaterialMode = nil
+        wallpaperMaterialSample = nil
     }
       
     var textSelectionSources: ChatTextSelectionSources {
@@ -676,7 +743,8 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
             captionView.view.backgroundColor = contentColor
         }
         replyMarkupView?.backgroundColor = backdorColor
-        bubbleView.background = item.presentation.chat.bubbleBackgroundColor(item.isIncoming, item.hasBubble)
+        bubbleView.fill = item.presentation.chat.bubbleBackgroundColor(item.isIncoming, item.hasBubble)
+        updateWallpaperMaterial(item)
 
         if let control = channelCommentsBubbleControl {
             control.set(background: .clear, for: .Normal)
@@ -1432,11 +1500,6 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
         
         if let peer = item.peer {
             avatar.setPeer(item: item, peer: peer, storyStats: item.entry.additionalData.authorStoryStats, message: item.message)
-            if peer.id.id._internalGetInt64Value() != 0 {
-                avatar.contextMenu = photoContextMenu(item, peer: peer, setOpenProgress: { [weak avatar] signal in
-                    avatar?.setOpenProgress(signal)
-                })
-            }
         }
         return avatar
     }
@@ -1464,17 +1527,22 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
                         chatInteraction?.openInfoFromMessage(peer.id, true, nil, nil, message: item.message)
                     }, itemImage: MenuAnimation.menu_read.value))
 
-                    menu.addItem(ContextMenuItem(strings().chatContextPeerMention, handler: {
-                        let attr: NSMutableAttributedString = NSMutableAttributedString()
+                    if !peer.isChannel || peer.addressName != nil {
+                        menu.addItem(ContextMenuItem(strings().chatContextPeerMention, handler: {
+                            let attr: NSMutableAttributedString = NSMutableAttributedString()
 
-                        if let addressName = peer.addressName {
-                            attr.append(string: "@\(addressName) ", font: .normal(theme.fontSize))
-                        } else {
-                            attr.append(string: peer.compactDisplayTitle + " ", font: .normal(theme.fontSize))
-                            attr.addAttribute(TextInputAttributes.textMention, value: ChatTextInputTextMentionAttribute(peerId: peer.id), range: attr.range)
-                        }
-                        _ = chatInteraction?.appendText(attr)
-                    }, itemImage: MenuAnimation.menu_atsign.value))
+                            if let addressName = peer.addressName {
+                                attr.append(string: "@\(addressName) ", font: .normal(theme.fontSize))
+                            } else {
+                                attr.append(string: peer.compactDisplayTitle, font: .normal(theme.fontSize))
+                                if peer.isUser {
+                                    attr.addAttribute(TextInputAttributes.textMention, value: ChatTextInputTextMentionAttribute(peerId: peer.id), range: attr.range)
+                                }
+                                attr.append(string: " ", font: .normal(theme.fontSize))
+                            }
+                            _ = chatInteraction?.appendText(attr)
+                        }, itemImage: MenuAnimation.menu_atsign.value))
+                    }
 
                     if let chatPeer = chatInteraction?.peer, (chatPeer.isGroup || chatPeer.isSupergroup), !chatPeer.isMonoForum, chatInteraction?.isLogInteraction == false, let mode = chatInteraction?.mode, mode == .history || mode.isThreadMode || mode.isTopicMode {
                         menu.addItem(ContextMenuItem(strings().shortcutsControllerChatSearchMessages, handler: {
@@ -1510,7 +1578,9 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
                             }, itemImage: MenuAnimation.menu_tag_rename.value))
                         }
 
-                        if channel.hasPermission(.banMembers) {
+                        if chatInteraction?.isLogInteraction == true {
+                            menu.items += ChatHistoryUIHooks.shared.participantModerationMenuItems(context, channel, peer, nil)
+                        } else if channel.hasPermission(.banMembers) {
                             menu.addItem(ContextMenuItem(strings().channelMemberRestrict, handler: {
                                 _ = fetchParticipant.start(next: { rendered in
                                     if let rendered = rendered {
@@ -1546,6 +1616,7 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
             
         } else {
             if let view = avatar {
+                view.updateContextMenu(nil)
                 performSubviewRemoval(view, animated: animated, scale: true)
                 self.avatar = nil
             }
@@ -1943,6 +2014,7 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
         let size = NSMakeSize(26, 26)
         control.setFrameSize(NSMakeSize(floorToScreenPixels(backingScaleFactor, (size.width + 4) * 1.05), floorToScreenPixels(backingScaleFactor, (size.height + 4) * 1.05)))
         control.set(cornerRadius: .half, for: .Normal)
+        updateShareGlass(item, control: control)
 
         control.removeAllHandlers()
         control.set(handler: { [weak item] _ in
@@ -1956,6 +2028,54 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
         }, for: .Click)
     }
     
+    private static let shareGlassName = "chat-share-glass"
+
+    private func updateShareGlass(_ item: ChatRowItem, control: ImageButton) {
+        guard let layer = control.layer else {
+            return
+        }
+        let existing = layer.sublayers?.first(where: { $0.name == ChatRowView.shareGlassName })
+        guard item.isWallpaperGlass, let background = enclosingWallpaperView() else {
+            if existing != nil {
+                existing?.removeFromSuperlayer()
+                layer.borderWidth = 0
+            }
+            return
+        }
+        let rect = control.convert(control.bounds, to: background)
+        guard let sample = ChatBubbleWallpaperMaterialRenderer.shared.sample(for: background, rect: rect) else {
+            return
+        }
+        let colors = item.presentation.colors
+        let style = ChatBubbleWallpaperMaterial.Style.incoming(tint: colors.tinted ? colors.bubbleBackground_outgoing.first : nil, tintOpacity: 0.24)
+        let matrix = ChatBubbleWallpaperMaterial.matrix(style: style, luminance: (CGFloat(sample.luminance) * 64).rounded() / 64)
+        let glass: CALayer
+        if let existing {
+            glass = existing
+        } else {
+            guard let created = ChatBubbleWallpaperMaterial.makeGlassLayer() else {
+                return
+            }
+            created.name = ChatRowView.shareGlassName
+            layer.insertSublayer(created, at: 0)
+            glass = created
+        }
+        control.blurBackground = nil
+        control.set(background: .clear, for: .Normal)
+        control.backgroundColor = .clear
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glass.frame = control.bounds
+        layer.cornerRadius = control.bounds.height / 2
+        layer.masksToBounds = true
+        layer.borderWidth = 1
+        layer.borderColor = ChatBubbleWallpaperMaterial.incomingOutlineColor.cgColor
+        CATransaction.commit()
+        ChatBubbleWallpaperMaterial.applyGlassMatrix(matrix, to: glass)
+        let icon = item.hasSource ? item.presentation.chat.chat_goto_message_bubble(theme: item.presentation) : item.presentation.chat.chat_share_bubble(theme: item.presentation)
+        control.set(image: ChatBubbleWallpaperMaterial.tinted(icon, ChatBubbleWallpaperMaterial.glassGlyphColor), for: .Normal)
+    }
+
     public func fillReactions(_ item: ChatRowItem, animated: Bool) {
         if let reactionsLayout = item.reactionsLayout  {
             if reactionsView == nil {
@@ -2091,7 +2211,7 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
                     }
                 }
                 if usesAdminBadgeNode(item) {
-                    (rowView as? ChatLayerRowView)?.updateAdminBadge(item.adminBadge, origin: adminBadgePoint(item), background: item.adminBadgeIsRank ? item.adminBadgeColor : nil, backgroundFrame: adminBadgeBgRect(item), interactive: item.adminBadgeAuthorId != nil, animated: animated, action: { [weak item, weak self] in
+                    (rowView as? ChatLayerRowView)?.updateAdminBadge(item.adminBadge, origin: adminBadgePoint(item), background: item.adminBadgeIsRank ? item.adminBadgeColor.map { item.isWallpaperGlass && item.isIncoming ? ChatBubbleWallpaperMaterial.frostedFill($0) : $0.withAlphaComponent(0.2) } : nil, backgroundFrame: adminBadgeBgRect(item), interactive: item.adminBadgeAuthorId != nil, animated: animated, action: { [weak item, weak self] in
                         guard let self else { return }
                         item?.adminBadgeInteraction(self.rowView)
                     })
@@ -2238,7 +2358,7 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
     
     private func renderLayoutType(_ item: ChatRowItem, animated: Bool) {
         if item.isBubbled, item.hasBubble {
-            bubbleView.setType(image: item.bubbleImage, border: nil, background: item.isIncoming ? item.presentation.icons.chatGradientBubble_incoming : item.presentation.icons.chatGradientBubble_outgoing)
+            bubbleView.setType(image: item.bubbleImage, border: item.wallpaperGlassBorder, background: item.isIncoming ? item.presentation.icons.chatGradientBubble_incoming : item.presentation.icons.chatGradientBubble_outgoing)
         } else {
             bubbleView.setType(image: nil, border: nil, background: item.isIncoming ? item.presentation.icons.chatGradientBubble_incoming : item.presentation.icons.chatGradientBubble_outgoing)
         }
@@ -2785,6 +2905,9 @@ public class ChatRowView: TableRowView, Notifable, MultipleSelectable, ChatTextS
         updateInteractionObserver(window == nil ? nil : (item as? ChatRowItem)?.chatInteraction)
         if window != nil {
             replyHost?.imageLayer?.hostDidMoveToWindow()
+            if let item = item as? ChatRowItem, item.isWallpaperGlass {
+                updateBackground(animated: false, item: item)
+            }
         }
 
     }
