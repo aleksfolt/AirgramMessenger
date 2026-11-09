@@ -1002,9 +1002,10 @@ final class ChatHeaderBubblesView: View, InteractionContentViewProtocol {
         let clusterWidth = RightActionsCluster.desiredWidth(buttonSize: Self.bubbleHeight, count: count)
         let left = leftSideInset + (hasBackButton ? Self.bubbleHeight + Self.interBubbleSpacing : 0)
         let right = width - Self.sideInset - clusterWidth - (count > 0 ? Self.interBubbleSpacing : 0)
-        let titleWidth = (titleView.textLayout?.attributedString.size().width ?? 0)
-            + (statusControl?.frame.width ?? 0) + (leftStatusControl?.frame.width ?? 0)
-            + (titleImageView?.image?.backingSize.width ?? 0)
+        var titleWidth: CGFloat = titleView.textLayout?.attributedString.size().width ?? 0
+        titleWidth += statusControl?.frame.width ?? 0
+        titleWidth += leftStatusControl?.frame.width ?? 0
+        titleWidth += titleImageView?.image?.backingSize.width ?? 0
         let statusWidth = statusView.textLayout?.attributedString.size().width ?? 0
         let preferredWidth = max(titleWidth, statusWidth) + max(32, avatarControl.frame.width) + 30
         let available = NSMakeRect(left, Self.topInset, max(0, right - left), Self.bubbleHeight)

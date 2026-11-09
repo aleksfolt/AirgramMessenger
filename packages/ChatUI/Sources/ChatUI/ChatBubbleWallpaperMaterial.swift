@@ -150,10 +150,11 @@ final class ChatBubbleWallpaperMaterial {
             let rgb = tint.usingColorSpace(.sRGB) ?? tint.usingColorSpace(.deviceRGB) ?? .white
             let bias = 0.17 + 0.1 * light
             let weights: [CGFloat] = [0.08504, 0.28608, 0.02888, 0]
-            return weights + [min(0.97, rgb.redComponent) - bias]
-                + weights + [min(0.97, rgb.greenComponent) - bias]
-                + weights + [min(0.97, rgb.blueComponent) - bias]
-                + [0, 0, 0, 1, 0]
+            let red: [CGFloat] = weights + [min(0.97, rgb.redComponent) - bias]
+            let green: [CGFloat] = weights + [min(0.97, rgb.greenComponent) - bias]
+            let blue: [CGFloat] = weights + [min(0.97, rgb.blueComponent) - bias]
+            let alpha: [CGFloat] = [0, 0, 0, 1, 0]
+            return red + green + blue + alpha
         }
         let index = light * CGFloat(grayBlueWeights.count - 1)
         let lower = Int(index)
