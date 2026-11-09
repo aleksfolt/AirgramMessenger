@@ -202,6 +202,9 @@ enum DeletedMediaPrefetch {
         guard settings.keepDeletedMessages, settings.keepDeletedMedia, settings.mediaPrefetchSizeLimit > 0, !messageIds.isEmpty else {
             return
         }
+        guard settings.keepMediaInPrivateChats || settings.keepMediaInGroups || settings.keepMediaInChannels else {
+            return
+        }
         let sizeLimit = settings.mediaPrefetchSizeLimit
 
         let _ = (postbox.transaction { transaction -> [(AnyMediaReference, TelegramMediaResource)] in
