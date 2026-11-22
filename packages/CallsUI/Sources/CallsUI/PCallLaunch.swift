@@ -12,6 +12,7 @@ import SystemPermissions
 import TelegramUtils
 import Localization
 import TelegramContext
+import AppAnalytics
 
 private func airgramCallConfirmation(window: Window?, isVideo: Bool) -> Signal<Bool, NoError> {
     guard AirgramSettings.confirmCalls, let window else {
@@ -99,6 +100,7 @@ public func phoneCall(account: Account, sharedContext: any SharedAccountContextP
             }
             |> deliverOnMainQueue
             |> map { id, data in
+                Analytics.shared.send(AnalyticsEvents.callStart(video: isVideo))
                 return .success(PCallSession(sharedContext: sharedContext, account: account, isOutgoing: true, incomingConferenceSource: nil, incomingParticipants: [], peerId: peerId, id: id, initialState: nil, startWithVideo: isVideo, isVideoPossible: isVideoPossible, data: data))
             }
             return airgramCallConfirmation(window: alertWindow, isVideo: isVideo) |> mapToSignal { confirmed -> Signal<PCallResult, NoError> in
