@@ -1240,11 +1240,11 @@ public final class ChatInteraction : InterfaceObserver  {
         modifyDisposable.set(disposable)
 
         if sync {
-            semaphore.wait()
+            let _ = semaphore.wait(timeout: .now() + 1.5)
         }
     }
-    
-    
+
+
 
     deinit {
        clean()
